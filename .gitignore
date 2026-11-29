@@ -1,0 +1,28 @@
+# Android Studio
+.idea/
+*.iml
+
+# Gradle and Kotlin
+.gradle/
+.kotlin/
+**/build/
+
+# Local SDK configuration
+local.properties
+
+# Generated files
+captures/
+.externalNativeBuild/
+.cxx/
+.navigation/
+
+# Operating system
+.DS_Store
+
+# Private signing credentials
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+.env
+.env.local
