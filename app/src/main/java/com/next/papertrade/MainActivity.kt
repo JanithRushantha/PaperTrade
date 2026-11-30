@@ -19,7 +19,9 @@ class MainActivity : ComponentActivity() {
     private val marketViewModel by lazy {
         val container = (application as PaperTradeApplication).container
         val factory = viewModelFactory {
-            initializer { MarketViewModel(container.marketRepository, container.walletRepository) }
+            initializer {
+                MarketViewModel(container.marketRepository, container.walletRepository, container.tradingRepository)
+            }
         }
         ViewModelProvider(this, factory)[MarketViewModel::class.java]
     }
@@ -36,7 +38,10 @@ class MainActivity : ComponentActivity() {
                 MarketScreen(
                     state = state,
                     onRetry = marketViewModel::retry,
-                    onWalletRetry = marketViewModel::retryWallet
+                    onWalletRetry = marketViewModel::retryWallet,
+                    onLedgerRetry = marketViewModel::retryLedger,
+                    onQuantityChange = marketViewModel::changeQuantity,
+                    onOrder = marketViewModel::submitOrder
                 )
             }
         }

@@ -1,0 +1,60 @@
+package com.next.papertrade.domain
+
+import com.next.papertrade.domain.model.Trade
+import com.next.papertrade.domain.model.TradeRejection
+import com.next.papertrade.domain.model.TradeResult
+import com.next.papertrade.domain.model.TradeSide
+import com.next.papertrade.domain.model.Wallet
+import java.math.BigDecimal
+
+/** Pure, deterministic market-order calculation: no network, database or Android dependencies. */
+object TradingEngine {
+    // BTC is divisible into 100 million satoshis. Bound input size and reject scientific notation.
+    private val quantityPattern = Regex("(?:[0-9]{1,12}(?:\\.[0-9]{0,8})?|\\.[0-9]{1,8})")
+
+    fun parseQuantity(text: String): BigDecimal? {
+        val value = text.trim()
+        if (value.length > 21 || !quantityPattern.matches(value)) return null
+        return value.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }?.setScale(8)
+    }
+
+    fun execute(
+        wallet: Wallet,
+        side: TradeSide,
+        quantityText: String,
+        price: BigDecimal,
+        executedAtMillis: Long
+    ): TradeResult {
+        val quantity = parseQuantity(quantityText)
+            ?: return TradeResult.Rejected(TradeRejection.INVALID_QUANTITY)
+        if (price.signum() <= 0) return TradeResult.Rejected(TradeRejection.INVALID_PRICE)
+
+        // Preserve the exact notional, including fractional cents. Only the UI rounds for display.
+        // No fees or slippage: this assessment is a simulated market order at the captured price.
+        val total = quantity.multiply(price)
+        val updated = when (side) {
+            TradeSide.BUY -> {
+                if (total > wallet.usdBalance) {
+                    return TradeResult.Rejected(TradeRejection.INSUFFICIENT_USD)
+                }
+                Wallet(wallet.usdBalance.subtract(total), wallet.btcBalance.add(quantity))
+            }
+            TradeSide.SELL -> {
+                if (quantity > wallet.btcBalance) {
+                    return TradeResult.Rejected(TradeRejection.INSUFFICIENT_BTC)
+                }
+                Wallet(wallet.usdBalance.add(total), wallet.btcBalance.subtract(quantity))
+            }
+        }
+        return TradeResult.Filled(
+            wallet = updated,
+            trade = Trade(
+                side = side,
+                quantityBtc = quantity,
+                executionPrice = price,
+                totalUsd = total,
+                executedAtMillis = executedAtMillis
+            )
+        )
+    }
+}

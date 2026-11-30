@@ -3,12 +3,15 @@ package com.next.papertrade.ui.trading
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
+import androidx.annotation.MainThread
 import androidx.lifecycle.viewModelScope
 import com.next.papertrade.data.repository.MarketRepository
 import com.next.papertrade.data.repository.WalletRepository
-import com.next.papertrade.domain.model.Candle
-import com.next.papertrade.domain.model.MarketTick
-import com.next.papertrade.domain.model.Wallet
+import com.next.papertrade.data.repository.TradingRepository
+import com.next.papertrade.domain.TradingEngine
+import com.next.papertrade.domain.model.TradeRejection
+import com.next.papertrade.domain.model.TradeResult
+import com.next.papertrade.domain.model.TradeSide
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,35 +22,20 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal enum class ConnectionState { CONNECTING, LIVE, STALE, RECONNECTING, PAUSED }
-
-internal sealed interface WalletUiState {
-    data object Loading : WalletUiState
-    data class Ready(val wallet: Wallet) : WalletUiState
-    data object Error : WalletUiState
-}
-
-internal data class MarketUiState(
-    val candles: List<Candle> = emptyList(),
-    val loadingHistory: Boolean = false,
-    val historyError: String? = null,
-    val latestTick: MarketTick? = null,
-    val lastTickReceivedAt: Long? = null,
-    val connection: ConnectionState = ConnectionState.PAUSED,
-    val wallet: WalletUiState = WalletUiState.Loading
-)
-
 internal class MarketViewModel(
     private val repository: MarketRepository,
-    private val walletRepository: WalletRepository
+    private val walletRepository: WalletRepository,
+    private val tradingRepository: TradingRepository
 ) : ViewModel() {
     private val _state = MutableStateFlow(MarketUiState())
     val state: StateFlow<MarketUiState> = _state.asStateFlow()
     private var session: Job? = null
     private var walletJob: Job? = null
+    private var ledgerJob: Job? = null
 
     init {
         retryWallet()
+        retryLedger()
     }
 
     /** Local state is independent of whether the network session is running. */
@@ -66,6 +54,81 @@ internal class MarketViewModel(
                 _state.update { it.copy(wallet = WalletUiState.Error) }
             }
         }
+    }
+
+    fun retryLedger() {
+        if (ledgerJob?.isActive == true) return
+        _state.update { it.copy(ledger = LedgerUiState.Loading) }
+        ledgerJob = viewModelScope.launch {
+            try {
+                tradingRepository.observeTrades().collect { trades ->
+                    _state.update { it.copy(ledger = LedgerUiState.Ready(trades)) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to load trade history", e)
+                _state.update { it.copy(ledger = LedgerUiState.Error) }
+            }
+        }
+    }
+
+    @MainThread
+    fun changeQuantity(value: String) {
+        if (_state.value.submittingOrder || value.length > 32) return
+        _state.update { it.copy(quantity = value, orderFeedback = null) }
+    }
+
+    @MainThread
+    fun submitOrder(side: TradeSide) {
+        val snapshot = _state.value
+        if (snapshot.submittingOrder || snapshot.quantity.isBlank()) return
+        if (snapshot.wallet !is WalletUiState.Ready) {
+            showOrderError("Your wallet is not ready.")
+            return
+        }
+        // Capture once, synchronously at the user action. Do not read a later tick in the database.
+        val price = snapshot.livePriceAt(SystemClock.elapsedRealtime())
+        if (price == null) {
+            showOrderError("A fresh live price is required to trade.")
+            return
+        }
+        if (TradingEngine.parseQuantity(snapshot.quantity) == null) {
+            showOrderError("Enter a positive BTC quantity (up to 8 decimal places).")
+            return
+        }
+        val executedAt = System.currentTimeMillis()
+        // Set before launching so repeated taps cannot start overlapping orders from this UI.
+        _state.update { it.copy(submittingOrder = true, orderFeedback = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = tradingRepository.execute(side, snapshot.quantity, price, executedAt)) {
+                    is TradeResult.Filled -> _state.update {
+                        it.copy(quantity = "", orderFeedback = OrderFeedback(
+                            "${if (side == TradeSide.BUY) "Buy" else "Sell"} order filled at ${result.trade.executionPrice.stripTrailingZeros().toPlainString()} USD/BTC.",
+                            isError = false
+                        ))
+                    }
+                    is TradeResult.Rejected -> showOrderError(when (result.reason) {
+                        TradeRejection.INVALID_QUANTITY -> "Enter a positive BTC quantity (up to 8 decimal places)."
+                        TradeRejection.INVALID_PRICE -> "The market price is invalid."
+                        TradeRejection.INSUFFICIENT_USD -> "Insufficient USD balance."
+                        TradeRejection.INSUFFICIENT_BTC -> "Insufficient BTC balance."
+                    })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to execute local order", e)
+                showOrderError("Couldn't complete the order. Check your wallet and history before retrying.")
+            } finally {
+                _state.update { it.copy(submittingOrder = false) }
+            }
+        }
+    }
+
+    private fun showOrderError(message: String) {
+        _state.update { it.copy(orderFeedback = OrderFeedback(message, isError = true)) }
     }
 
     /** Called when the Activity is visible. At most one session is active. */
@@ -134,7 +197,7 @@ internal class MarketViewModel(
             val now = SystemClock.elapsedRealtime()
             _state.update { current ->
                 val receivedAt = current.lastTickReceivedAt
-                if (current.connection == ConnectionState.LIVE && receivedAt != null && now - receivedAt > 10_000L) {
+                if (current.connection == ConnectionState.LIVE && receivedAt != null && now - receivedAt > MAX_TICK_AGE_MILLIS) {
                     current.copy(connection = ConnectionState.STALE)
                 } else current
             }
