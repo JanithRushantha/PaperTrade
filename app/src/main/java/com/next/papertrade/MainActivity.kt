@@ -11,14 +11,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.next.papertrade.data.repository.MarketRepository
 import com.next.papertrade.ui.theme.PaperTradeTheme
 import com.next.papertrade.ui.trading.MarketScreen
 import com.next.papertrade.ui.trading.MarketViewModel
 
 class MainActivity : ComponentActivity() {
     private val marketViewModel by lazy {
-        val factory = viewModelFactory { initializer { MarketViewModel(MarketRepository()) } }
+        val container = (application as PaperTradeApplication).container
+        val factory = viewModelFactory {
+            initializer { MarketViewModel(container.marketRepository, container.walletRepository) }
+        }
         ViewModelProvider(this, factory)[MarketViewModel::class.java]
     }
 
@@ -31,7 +33,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             PaperTradeTheme {
                 val state by marketViewModel.state.collectAsStateWithLifecycle()
-                MarketScreen(state = state, onRetry = marketViewModel::retry)
+                MarketScreen(
+                    state = state,
+                    onRetry = marketViewModel::retry,
+                    onWalletRetry = marketViewModel::retryWallet
+                )
             }
         }
     }

@@ -24,7 +24,11 @@ import java.text.NumberFormat
 import java.util.Locale
 
 @Composable
-internal fun MarketScreen(state: MarketUiState, onRetry: () -> Unit) {
+internal fun MarketScreen(
+    state: MarketUiState,
+    onRetry: () -> Unit,
+    onWalletRetry: () -> Unit
+) {
     val price = state.latestTick?.price ?: state.candles.lastOrNull()?.close
     val live = state.connection == ConnectionState.LIVE
     val status = when (state.connection) {
@@ -47,6 +51,12 @@ internal fun MarketScreen(state: MarketUiState, onRetry: () -> Unit) {
             }
             Text("SIMULATED TRADING", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            WalletCard(
+                state = state.wallet,
+                price = price,
+                live = live,
+                onRetry = onWalletRetry
+            )
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Bitcoin / USD", style = MaterialTheme.typography.titleMedium)
@@ -86,6 +96,50 @@ internal fun MarketScreen(state: MarketUiState, onRetry: () -> Unit) {
             }
             Text("Public Binance market data. No real funds or orders.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WalletCard(
+    state: WalletUiState,
+    price: BigDecimal?,
+    live: Boolean,
+    onRetry: () -> Unit
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Total portfolio value", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when (state) {
+                WalletUiState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                WalletUiState.Error -> {
+                    Text("Couldn't load your local wallet.", color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = onRetry) { Text("Retry wallet") }
+                }
+                is WalletUiState.Ready -> {
+                    val wallet = state.wallet
+                    val total = wallet.portfolioValue(price)
+                    Text(total?.let(::usd) ?: "\u2014",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            wallet.btcBalance.signum() == 0 -> "Simulated USD holdings"
+                            live -> "Based on live BTC price"
+                            total != null -> "Estimate at last available price (not live)"
+                            else -> "Waiting for BTC price"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    CandleValue("Available USD", wallet.usdBalance)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Bitcoin holdings", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${wallet.btcBalance.toPlainString()} BTC", fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
         }
     }
 }

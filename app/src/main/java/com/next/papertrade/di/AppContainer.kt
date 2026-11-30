@@ -1,0 +1,19 @@
+package com.next.papertrade.di
+
+import android.content.Context
+import androidx.room.Room
+import com.next.papertrade.data.local.PaperTradeDatabase
+import com.next.papertrade.data.repository.MarketRepository
+import com.next.papertrade.data.repository.WalletRepository
+
+/** Application-scoped dependencies; one database and HTTP client for the process. */
+internal class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val database: PaperTradeDatabase by lazy {
+        Room.databaseBuilder(appContext, PaperTradeDatabase::class.java, "papertrade.db")
+            .build()
+    }
+    val marketRepository by lazy { MarketRepository() }
+    val walletRepository by lazy { WalletRepository(database.walletDao()) }
+}
