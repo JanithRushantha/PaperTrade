@@ -1,40 +1,26 @@
 package com.next.papertrade.ui.trading
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Card
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import com.next.papertrade.domain.TradingEngine
-import com.next.papertrade.domain.model.Trade
-import com.next.papertrade.domain.model.TradeSide
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.next.papertrade.domain.model.TradeSide
 import java.math.BigDecimal
-import java.text.NumberFormat
-import java.util.Locale
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
+/** A single ViewModel owns the market session, wallet and orders across all three tabs. */
 @Composable
 internal fun MarketScreen(
     state: MarketUiState,
@@ -44,84 +30,131 @@ internal fun MarketScreen(
     onQuantityChange: (String) -> Unit,
     onOrder: (TradeSide) -> Unit
 ) {
+    var tabName by rememberSaveable { mutableStateOf(TradingTab.TRADE.name) }
+    val tab = TradingTab.valueOf(tabName)
+    val savedTabs = rememberSaveableStateHolder()
     val price = state.latestTick?.price ?: state.candles.lastOrNull()?.close
-    val live = state.connection == ConnectionState.LIVE
-    val status = when (state.connection) {
-        ConnectionState.CONNECTING -> "Connecting"
-        ConnectionState.LIVE -> "Live"
-        ConnectionState.STALE -> "Stale price"
-        ConnectionState.RECONNECTING -> "Reconnecting"
-        ConnectionState.PAUSED -> "Paused"
+    val live = state.connection == ConnectionState.LIVE && state.latestTick != null
+    val priceSource = when {
+        live -> "Live trade price"
+        state.latestTick != null -> "Last received trade price · not live"
+        price != null -> "Historical candle close · not live"
+        else -> "Waiting for market data"
     }
-    Scaffold { insets ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(insets).imePadding(),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("PaperTrade", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(status, color = if (live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    BackHandler(enabled = tab != TradingTab.TRADE) { tabName = TradingTab.TRADE.name }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Surface(color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxWidth().windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )) {
+                    Row(
+                        Modifier.align(Alignment.CenterHorizontally).widthIn(max = 680.dp).fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BrandMark()
+                        Column(Modifier.weight(1f)) {
+                            Text("PaperTrade", style = MaterialTheme.typography.titleLarge)
+                            Text("Paper trading · BTC/USD", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        ConnectionLabel(state.connection)
                     }
-                    Text("SIMULATED TRADING", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    WalletCard(
-                        state = state.wallet,
-                        price = price,
-                        live = live,
-                        onRetry = onWalletRetry
-                    )
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Bitcoin / USD", style = MaterialTheme.typography.titleMedium)
-                            Text(price?.let(::usd) ?: "\u2014", style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.SemiBold)
-                            Text(
-                                when {
-                                    live -> "Live market price"
-                                    state.latestTick != null -> "Last received price (not live)"
-                                    price != null -> "Historical candle close (not live)"
-                                    else -> "Waiting for market data"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        },
+        bottomBar = {
+            if (!keyboardVisible) {
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                        TradingTab.entries.forEach { destination ->
+                            NavigationBarItem(
+                                selected = tab == destination,
+                                onClick = { tabName = destination.name },
+                                icon = { TabGlyph(destination) },
+                                label = { Text(destination.label) },
+                                modifier = Modifier.testTag("tab-${destination.name.lowercase()}"),
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
-                    MarketChartCard(
-                        candles = state.candles,
-                        connection = state.chartConnection,
-                        loadingHistory = state.loadingHistory,
-                        historyError = state.historyError
-                    )
-                    OrderCard(state, onQuantityChange, onOrder)
-                    OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-                        Text("Reconnect and refresh")
-                    }
                 }
             }
-            item { Text("Trade history", style = MaterialTheme.typography.titleMedium) }
-            when (val ledger = state.ledger) {
-                LedgerUiState.Loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                LedgerUiState.Error -> item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Couldn't load trade history.", color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = onLedgerRetry) { Text("Retry history") }
-                    }
-                }
-                is LedgerUiState.Ready -> {
-                    if (ledger.trades.isEmpty()) {
-                        item { Text("No trades yet. Your simulated orders will appear here.") }
-                    } else {
-                        items(ledger.trades, key = { it.id }) { trade -> TradeCard(trade) }
-                    }
+        }
+    ) { insets ->
+        Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding(), contentAlignment = Alignment.TopCenter) {
+            savedTabs.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    TradingTab.TRADE -> TradingPage(state, price, live, priceSource, onRetry, onWalletRetry,
+                        onQuantityChange, onOrder)
+                    TradingTab.PORTFOLIO -> PortfolioPage(state, price, live, onWalletRetry, onRetry,
+                        onTrade = { tabName = TradingTab.TRADE.name })
+                    TradingTab.ACTIVITY -> ActivityPage(state.ledger, onLedgerRetry,
+                        onTrade = { tabName = TradingTab.TRADE.name })
                 }
             }
-            item {
-                Text("Public Binance market data. No real funds or orders.",
+        }
+    }
+}
+
+@Composable
+private fun TradingPage(
+    state: MarketUiState,
+    price: BigDecimal?,
+    live: Boolean,
+    priceSource: String,
+    onRetry: () -> Unit,
+    onWalletRetry: () -> Unit,
+    onQuantityChange: (String) -> Unit,
+    onOrder: (TradeSide) -> Unit
+) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag("trade-content"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item("summary") {
+            WalletSummary(state.wallet, price, live, onWalletRetry) {
+                scope.launch { listState.animateScrollToItem(2) }
+            }
+        }
+        item("market") {
+            MarketChartCard(
+                candles = state.candles,
+                connection = state.chartConnection,
+                loadingHistory = state.loadingHistory,
+                historyError = state.historyError,
+                price = price,
+                priceSource = priceSource,
+                priceLive = live
+            )
+        }
+        item("order") {
+            OrderPanel(state, onQuantityChange, onOrder)
+        }
+        item("connection") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                    Text("Reconnect and refresh")
+                }
+                Text("Simulated market orders only. Public Binance BTCUSDT data is displayed as USD. No real funds, fees or slippage.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -129,114 +162,43 @@ internal fun MarketScreen(
 }
 
 @Composable
-private fun OrderCard(
-    state: MarketUiState,
-    onQuantityChange: (String) -> Unit,
-    onOrder: (TradeSide) -> Unit
-) {
-    val livePrice = state.latestTick?.price?.takeIf { state.connection == ConnectionState.LIVE }
-    val quantity = TradingEngine.parseQuantity(state.quantity)
-    val estimate = livePrice?.let { price -> quantity?.multiply(price) }
-    val canSubmit = livePrice != null && state.wallet is WalletUiState.Ready &&
-        !state.submittingOrder && state.quantity.isNotBlank()
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Market order", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = state.quantity,
-                onValueChange = onQuantityChange,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !state.submittingOrder,
-                singleLine = true,
-                label = { Text("BTC quantity") },
-                placeholder = { Text("0.01") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                supportingText = { Text("Up to 8 decimal places") }
-            )
-            Text("Estimated total: ${estimate?.let(::tradeUsd) ?: "—"}",
-                style = MaterialTheme.typography.bodyMedium)
-            Text("Uses the latest live price at tap. No fees or real funds. USD amounts are rounded for display.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (livePrice == null) {
-                Text("Waiting for a fresh live price. Trading is paused.", color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { onOrder(TradeSide.BUY) }, enabled = canSubmit,
-                    modifier = Modifier.weight(1f)) { Text("Buy BTC") }
-                OutlinedButton(onClick = { onOrder(TradeSide.SELL) }, enabled = canSubmit,
-                    modifier = Modifier.weight(1f)) { Text("Sell BTC") }
-            }
-            if (state.submittingOrder) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.orderFeedback?.let { feedback ->
-                Text(feedback.message, color = if (feedback.isError) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TradeCard(trade: Trade) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (trade.side == TradeSide.BUY) "Bought BTC" else "Sold BTC",
-                    fontWeight = FontWeight.SemiBold)
-                Text(tradeUsd(trade.totalUsd), fontWeight = FontWeight.Medium)
-            }
-            Text("${trade.quantityBtc.toPlainString()} BTC @ ${trade.executionPrice.stripTrailingZeros().toPlainString()} USD/BTC",
-                style = MaterialTheme.typography.bodyMedium)
-            Text(tradeTimeFormatter.format(Instant.ofEpochMilli(trade.executedAtMillis)),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-private val tradeTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm:ss", Locale.US)
-    .withZone(ZoneId.systemDefault())
-
-// A one-satoshi trade can be worth less than a cent; don't present it as a zero-value order.
-private fun tradeUsd(value: BigDecimal): String =
-    if (value.signum() > 0 && value < BigDecimal("0.01")) "Less than $0.01" else usd(value)
-
-@Composable
-private fun WalletCard(
+private fun WalletSummary(
     state: WalletUiState,
     price: BigDecimal?,
     live: Boolean,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onPlaceOrder: () -> Unit
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Total portfolio value", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            when (state) {
-                WalletUiState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                WalletUiState.Error -> {
-                    Text("Couldn't load your local wallet.", color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = onRetry) { Text("Retry wallet") }
+    TradingPanel {
+        when (state) {
+            WalletUiState.Loading -> {
+                Text("Portfolio value", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            WalletUiState.Error -> InlineNotice("Couldn't load your local wallet.", true, "Retry wallet", onRetry)
+            is WalletUiState.Ready -> {
+                val metrics = PortfolioMetrics.from(state.wallet, price)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Portfolio value", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = onPlaceOrder, modifier = Modifier.testTag("jump-to-order")) { Text("Place order") }
+                    }
+                    Text(metrics.total?.let(::usd) ?: "—", style = MaterialTheme.typography.headlineMedium)
+                    ChangeLabel(metrics)
+                    if (state.wallet.btcBalance.signum() > 0 && !live) {
+                        Text(if (metrics.total != null) "Estimated · not live" else "Waiting for BTC price", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                is WalletUiState.Ready -> {
-                    val wallet = state.wallet
-                    val total = wallet.portfolioValue(price)
-                    Text(total?.let(::usd) ?: "\u2014",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            wallet.btcBalance.signum() == 0 -> "Simulated USD holdings"
-                            live -> "Based on live BTC price"
-                            total != null -> "Estimate at last available price (not live)"
-                            else -> "Waiting for BTC price"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    CandleValue("Available USD", wallet.usdBalance)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Bitcoin holdings", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${wallet.btcBalance.toPlainString()} BTC", fontWeight = FontWeight.Medium)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Available USD", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(usd(state.wallet.usdBalance), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("BTC holdings", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(btcText(state.wallet.btcBalance), style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -245,11 +207,83 @@ private fun WalletCard(
 }
 
 @Composable
-private fun CandleValue(label: String, price: BigDecimal) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(usd(price), fontWeight = FontWeight.Medium)
+private fun PortfolioPage(
+    state: MarketUiState,
+    price: BigDecimal?,
+    live: Boolean,
+    onWalletRetry: () -> Unit,
+    onRetry: () -> Unit,
+    onTrade: () -> Unit
+) {
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag("portfolio-content"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item("heading") { SectionHeading("Your portfolio", "Track your simulated holdings and performance.") }
+        when (val wallet = state.wallet) {
+            WalletUiState.Loading -> item("loading") { TradingPanel { Text("Loading wallet…"); LinearProgressIndicator(Modifier.fillMaxWidth()) } }
+            WalletUiState.Error -> item("error") { InlineNotice("Couldn't load your local wallet.", true, "Retry wallet", onWalletRetry) }
+            is WalletUiState.Ready -> {
+                val metrics = PortfolioMetrics.from(wallet.wallet, price)
+                item("valuation") { PortfolioValuation(wallet.wallet, metrics, live, onRetry) }
+                item("allocation") { AssetAllocation(wallet.wallet, metrics) }
+                item("holdings") { HoldingsPanel(wallet.wallet, metrics) }
+                item("trade-action") { Button(onClick = onTrade, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Trade Bitcoin") } }
+            }
+        }
+        item("note") {
+            Text("Portfolio change is measured against your original $10,000 simulated balance. It is not realized profit or investment advice.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
-private fun usd(value: BigDecimal): String = NumberFormat.getCurrencyInstance(Locale.US).format(value)
+@Composable
+private fun ActivityPage(ledger: LedgerUiState, onRetry: () -> Unit, onTrade: () -> Unit) {
+    var filterName by rememberSaveable { mutableStateOf(TradeFilter.ALL.name) }
+    val filter = TradeFilter.valueOf(filterName)
+    val filtered = remember(ledger, filter) {
+        (ledger as? LedgerUiState.Ready)?.let { filter.apply(it.trades) }.orEmpty()
+    }
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag("activity-content"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item("heading") { SectionHeading("Trade history", "Filled market orders · stored on this device.") }
+        when (ledger) {
+            LedgerUiState.Loading -> item("loading") { TradingPanel { Text("Loading trades…"); LinearProgressIndicator(Modifier.fillMaxWidth()) } }
+            LedgerUiState.Error -> item("error") { InlineNotice("Couldn't load trade history.", true, "Retry history", onRetry) }
+            is LedgerUiState.Ready -> {
+                item("filters") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TradeFilter.entries.forEach { option ->
+                                FilterChip(selected = filter == option, onClick = { filterName = option.name },
+                                    label = { Text(option.label) }, modifier = Modifier.testTag("filter-${option.name.lowercase()}"))
+                            }
+                        }
+                        Text("${filtered.size} of ${ledger.trades.size} orders", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    item("empty") {
+                        TradingPanel {
+                            Text(if (ledger.trades.isEmpty()) "No trades yet" else "No ${filter.label.lowercase()} yet", style = MaterialTheme.typography.titleMedium)
+                            Text(if (ledger.trades.isEmpty()) "Place a simulated market order to start your activity." else "Choose another filter to view your orders.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (ledger.trades.isEmpty()) Button(onClick = onTrade) { Text("Start trading") }
+                            else TextButton(onClick = { filterName = TradeFilter.ALL.name }) { Text("Show all trades") }
+                        }
+                    }
+                } else {
+                    items(filtered, key = { "trade-${it.id}" }) { trade -> TradeRow(trade) }
+                }
+            }
+        }
+    }
+}

@@ -2,6 +2,8 @@ package com.next.papertrade.ui.trading
 
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -9,8 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.next.papertrade.domain.model.Candle
+import com.next.papertrade.ui.theme.Amber
+import com.next.papertrade.ui.theme.Mint
+import com.next.papertrade.ui.theme.Loss
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.Instant
@@ -46,8 +50,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val Up = Color(0xFF55D6A5)
-private val Down = Color(0xFFFF8795)
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 private val detailTimeFormat = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
 
@@ -56,7 +58,10 @@ internal fun MarketChartCard(
     candles: List<Candle>,
     connection: ConnectionState,
     loadingHistory: Boolean,
-    historyError: String?
+    historyError: String?,
+    price: BigDecimal?,
+    priceSource: String,
+    priceLive: Boolean
 ) {
     var minutes by rememberSaveable { mutableStateOf(30) }
     var selectedTime by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -74,67 +79,71 @@ internal fun MarketChartCard(
         ConnectionState.STALE -> "Chart data stale"
         ConnectionState.PAUSED -> "Chart paused"
     }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    TradingPanel {
+        AssetHeading("₿", "Bitcoin", "BTC / USD", Amber)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(price?.let(::usd) ?: "—", style = MaterialTheme.typography.headlineLarge)
+            Text(priceSource, style = MaterialTheme.typography.bodySmall,
+                color = if (priceLive) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Price chart · 1m", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(status, style = MaterialTheme.typography.labelSmall,
+                color = if (live) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(30, 60, 100).forEach { window ->
+                FilterChip(selected = minutes == window, onClick = {
+                    minutes = window
+                    selectedTime = null
+                }, label = { Text("${window}m") })
+            }
+        }
+        if (loadingHistory) LinearProgressIndicator(Modifier.fillMaxWidth())
+        historyError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (geometry == null || detail == null) {
+            Text(if (loadingHistory) "Loading market history…" else "Waiting for market candles.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            ChartPlot(geometry, selected?.openTimeMillis, live, zone) { selectedTime = it }
+            Text("${visible.size} candles · local time · dashed line: latest candle close",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val detailIndex = visible.indexOfFirst { it.openTimeMillis == detail.openTimeMillis }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("BTC / USD · 1m", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold)
-                Text(status, style = MaterialTheme.typography.labelSmall,
-                    color = if (live) Up else MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f)) {
+                    Text(if (selected != null) "Selected candle" else "Latest candle",
+                        style = MaterialTheme.typography.labelMedium)
+                    Text(detailTimeFormat.withZone(zone).format(Instant.ofEpochMilli(detail.openTimeMillis)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (selected != null) TextButton(onClick = { selectedTime = null }) { Text("Latest") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(30, 60, 100).forEach { window ->
-                    FilterChip(selected = minutes == window, onClick = {
-                        minutes = window
-                        selectedTime = null
-                    }, label = { Text("${window}m") })
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OhlcValue("Open", detail.open)
+                    OhlcValue("Low", detail.low)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OhlcValue("High", detail.high)
+                    OhlcValue("Close", detail.close)
                 }
             }
-            if (loadingHistory) LinearProgressIndicator(Modifier.fillMaxWidth())
-            historyError?.let {
-                Text(it, color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            if (geometry == null || detail == null) {
-                Text(if (loadingHistory) "Loading market history…" else "Waiting for market candles.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                ChartPlot(geometry, selected?.openTimeMillis, live, zone) { selectedTime = it }
-                Text("${visible.size} candles · local time · dashed line: latest candle close",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val detailIndex = visible.indexOfFirst { it.openTimeMillis == detail.openTimeMillis }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (selected != null) "Selected candle" else "Latest candle",
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(detailTimeFormat.withZone(zone).format(Instant.ofEpochMilli(detail.openTimeMillis)),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (selected != null) TextButton(onClick = { selectedTime = null }) { Text("Latest") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OhlcValue("Open", detail.open)
-                        OhlcValue("Low", detail.low)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OhlcValue("High", detail.high)
-                        OhlcValue("Close", detail.close)
-                    }
-                }
-                // Accessible alternative to the canvas gesture (also useful for precise selection).
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(enabled = detailIndex > 0, onClick = {
-                        selectedTime = visible.getOrNull(detailIndex - 1)?.openTimeMillis
-                    }) { Text("Previous") }
-                    TextButton(enabled = detailIndex < visible.lastIndex, onClick = {
-                        selectedTime = visible.getOrNull(detailIndex + 1)?.openTimeMillis
-                    }) { Text("Next") }
-                }
+            // Accessible alternative to the canvas gesture (also useful for precise selection).
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(enabled = detailIndex > 0, onClick = {
+                    selectedTime = visible.getOrNull(detailIndex - 1)?.openTimeMillis
+                }) { Text("Previous") }
+                TextButton(enabled = detailIndex < visible.lastIndex, onClick = {
+                    selectedTime = visible.getOrNull(detailIndex + 1)?.openTimeMillis
+                }) { Text("Next") }
             }
         }
     }
@@ -160,7 +169,7 @@ private fun ChartPlot(
 ) {
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    val markerColor = if (live) Up else axisColor
+    val markerColor = if (live) Mint else axisColor
     val currentGeometry by rememberUpdatedState(geometry)
     val currentSelect by rememberUpdatedState(onSelect)
     val formatter = remember { NumberFormat.getNumberInstance(Locale.US).apply {
@@ -169,7 +178,7 @@ private fun ChartPlot(
     } }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     Canvas(
-        Modifier.fillMaxWidth().height(250.dp)
+        Modifier.fillMaxWidth().height(220.dp)
             .semantics {
                 contentDescription = "One-minute Bitcoin candlestick chart. Tap or drag horizontally, or use Previous and Next to inspect candle prices."
             }
@@ -226,7 +235,7 @@ private fun ChartPlot(
         val slotWidth = width / geometry.slotCount
         val bodyWidth = (slotWidth * 0.62f).coerceAtLeast(1f).coerceAtMost(slotWidth)
         for (candle in geometry.candles) {
-            val color = if (candle.close >= candle.open) Up else Down
+            val color = if (candle.close >= candle.open) Mint else Loss
             val cx = x(candle.openTimeMillis)
             drawLine(color, Offset(cx, y(candle.high.toDouble())), Offset(cx, y(candle.low.toDouble())),
                 strokeWidth = minOf(1.dp.toPx(), bodyWidth))
@@ -244,7 +253,7 @@ private fun ChartPlot(
         if (tagWidth > 0f) {
             drawRoundRect(markerColor, Offset(right + 2.dp.toPx(), markerY - tagHeight / 2),
                 Size(tagWidth, tagHeight), CornerRadius(4.dp.toPx()))
-            paint.color = Color(0xFF0C1119).toArgb()
+            paint.color = Color(0xFF0B1119).toArgb()
             paint.textAlign = Paint.Align.CENTER
             canvas.drawText(formatter.format(marker), right + 2.dp.toPx() + tagWidth / 2,
                 markerY - (paint.ascent() + paint.descent()) / 2f, paint)
