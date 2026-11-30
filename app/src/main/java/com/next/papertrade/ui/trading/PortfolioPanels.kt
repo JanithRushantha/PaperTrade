@@ -19,7 +19,7 @@ import com.next.papertrade.ui.theme.Loss
 import com.next.papertrade.ui.theme.Mint
 
 @Composable
-internal fun PortfolioValuation(wallet: Wallet, metrics: PortfolioMetrics, live: Boolean, onRetry: () -> Unit) {
+internal fun PortfolioValuation(wallet: Wallet, metrics: PortfolioMetrics, live: Boolean, valuationNote: String?, onRetry: () -> Unit) {
     TradingPanel {
         Text("Total portfolio value", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(metrics.total?.let(::usd) ?: "—", style = MaterialTheme.typography.displaySmall)
@@ -27,7 +27,7 @@ internal fun PortfolioValuation(wallet: Wallet, metrics: PortfolioMetrics, live:
         Text("Since starting with $10,000", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (wallet.btcBalance.signum() > 0 && !live) {
             InlineNotice(if (metrics.total == null) "Connect to retrieve a BTC price and value your portfolio."
-                else "Estimated at the last available price. This valuation is not live.", true, "Refresh market", onRetry)
+                else "Estimated at the last known trade price. Not live.${valuationNote?.let { "\n$it" }.orEmpty()}", true, "Refresh market", onRetry)
         }
     }
 }
@@ -102,6 +102,6 @@ internal fun TradeRow(trade: Trade) {
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         MetricRow("Quantity", btcText(trade.quantityBtc))
-        MetricRow("Execution price", "${trade.executionPrice.stripTrailingZeros().toPlainString()} USD/BTC")
+        MetricRow("Execution price", executionPriceText(trade.executionPrice))
     }
 }

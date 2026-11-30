@@ -1,5 +1,6 @@
 package com.next.papertrade.ui.trading
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -32,7 +33,7 @@ internal fun OrderPanel(state: MarketUiState, onQuantityChange: (String) -> Unit
     val wallet = (state.wallet as? WalletUiState.Ready)?.wallet
     val invalid = state.quantity.isNotBlank() && quantity == null
     // The ViewModel remains the authoritative validator, including fresh-price and balance checks.
-    val canSubmit = livePrice != null && wallet != null && !state.submittingOrder && state.quantity.isNotBlank()
+    val canSubmit = livePrice != null && wallet != null && !state.submittingOrder && quantity != null
     val focus = LocalFocusManager.current
     TradingPanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -69,7 +70,7 @@ internal fun OrderPanel(state: MarketUiState, onQuantityChange: (String) -> Unit
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         MetricRow("Estimated total", estimate?.let(::tradeUsd) ?: "—")
-        if (livePrice == null) InlineNotice("Waiting for a fresh live price. Trading is paused.", true)
+        if (livePrice == null) InlineNotice("Waiting for a fresh live price. Trading is paused. Check your connection and automatic device time.", true)
         if (wallet == null) Text("Trading is available after your wallet loads.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -85,6 +86,7 @@ internal fun OrderPanel(state: MarketUiState, onQuantityChange: (String) -> Unit
                 enabled = canSubmit,
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("order-sell"),
                 shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, if (canSubmit) Loss.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Loss)
             ) { Text("Sell BTC") }
         }

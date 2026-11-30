@@ -3,6 +3,7 @@ package com.next.papertrade.ui.trading
 import com.next.papertrade.domain.model.Trade
 import com.next.papertrade.domain.model.TradeSide
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -10,6 +11,16 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal fun usd(value: BigDecimal): String = NumberFormat.getCurrencyInstance(Locale.US).format(value)
+
+/** The execution price is displayed without losing any exchange decimal digits. */
+internal fun executionPriceText(price: BigDecimal): String {
+    val digits = price.stripTrailingZeros().scale().coerceAtLeast(2)
+    return NumberFormat.getNumberInstance(Locale.US).apply {
+        minimumFractionDigits = 2
+        maximumFractionDigits = digits
+        roundingMode = RoundingMode.UNNECESSARY
+    }.format(price).let { "\$$it / BTC" }
+}
 
 internal fun tradeUsd(value: BigDecimal): String =
     if (value.signum() > 0 && value < BigDecimal("0.01")) "Less than $0.01" else usd(value)

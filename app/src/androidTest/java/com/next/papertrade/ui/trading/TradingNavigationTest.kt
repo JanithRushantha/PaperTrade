@@ -66,6 +66,27 @@ class TradingNavigationTest {
         compose.onNodeWithText("Retry history").assertIsDisplayed()
     }
 
+    @Test fun cachedValuationRemainsVisibleButOrdersAreDisabled() {
+        val cached = readyState().latestTick!!
+        val state = mutableStateOf(readyState().copy(latestTick = null, cachedTick = cached,
+            connection = ConnectionState.RECONNECTING, lastTickReceivedAt = null, quantity = "0.01"))
+        show(state)
+        compose.onNodeWithTag("tab-portfolio").performClick()
+        compose.onNodeWithText("$9,600.00").assertIsDisplayed()
+        compose.onNodeWithText("Not live.", substring = true).assertExists()
+        compose.onNodeWithTag("tab-trade").performClick()
+        compose.onNodeWithTag("trade-content").performScrollToNode(hasTestTag("order-buy"))
+        compose.onNodeWithTag("order-buy").assertIsNotEnabled()
+        compose.onNodeWithTag("order-sell").assertIsNotEnabled()
+    }
+
+    @Test fun malformedQuantityDisablesOrderControls() {
+        show(mutableStateOf(readyState().copy(quantity = "0.000000001")))
+        compose.onNodeWithTag("trade-content").performScrollToNode(hasTestTag("order-buy"))
+        compose.onNodeWithTag("order-buy").assertIsNotEnabled()
+        compose.onNodeWithTag("order-sell").assertIsNotEnabled()
+    }
+
     private fun show(state: androidx.compose.runtime.MutableState<MarketUiState>, onOrder: (TradeSide) -> Unit = {}) {
         compose.setContent {
             PaperTradeTheme {

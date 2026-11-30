@@ -6,6 +6,10 @@ import androidx.lifecycle.ViewModel
 import androidx.annotation.MainThread
 import androidx.lifecycle.viewModelScope
 import com.next.papertrade.data.repository.MarketRepository
+import com.next.papertrade.data.repository.MarketPriceRepository
+import com.next.papertrade.domain.MarketFreshness
+import com.next.papertrade.domain.model.MarketTick
+import kotlinx.coroutines.channels.Channel
 import com.next.papertrade.data.repository.WalletRepository
 import com.next.papertrade.data.repository.TradingRepository
 import com.next.papertrade.domain.CandleSeries
@@ -27,17 +31,43 @@ import kotlinx.coroutines.launch
 internal class MarketViewModel(
     private val repository: MarketRepository,
     private val walletRepository: WalletRepository,
-    private val tradingRepository: TradingRepository
+    private val tradingRepository: TradingRepository,
+    private val marketPriceRepository: MarketPriceRepository
 ) : ViewModel() {
     private val _state = MutableStateFlow(MarketUiState())
     val state: StateFlow<MarketUiState> = _state.asStateFlow()
     private var session: Job? = null
     private var walletJob: Job? = null
     private var ledgerJob: Job? = null
+    private val cacheWrites = Channel<MarketTick>(Channel.CONFLATED)
 
     init {
         retryWallet()
         retryLedger()
+        viewModelScope.launch {
+            try {
+                val cached = marketPriceRepository.lastKnown()
+                _state.update { it.copy(cachedTick = cached) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to read cached quote", e)
+            }
+        }
+        viewModelScope.launch {
+            // First accepted tick is stored promptly. During bursts, coalesce pending ticks
+            // rather than writing to SQLite on every WebSocket message.
+            for (tick in cacheWrites) {
+                try {
+                    marketPriceRepository.save(tick)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to cache market quote", e)
+                }
+                delay(CACHE_WRITE_INTERVAL_MILLIS)
+            }
+        }
     }
 
     /** Local state is independent of whether the network session is running. */
@@ -90,8 +120,8 @@ internal class MarketViewModel(
             return
         }
         // Capture once, synchronously at the user action. Do not read a later tick in the database.
-        val price = snapshot.livePriceAt(SystemClock.elapsedRealtime())
-        if (price == null) {
+        val tick = snapshot.liveTickAt(SystemClock.elapsedRealtime())
+        if (tick == null) {
             showOrderError("A fresh live price is required to trade.")
             return
         }
@@ -104,10 +134,10 @@ internal class MarketViewModel(
         _state.update { it.copy(submittingOrder = true, orderFeedback = null) }
         viewModelScope.launch {
             try {
-                when (val result = tradingRepository.execute(side, snapshot.quantity, price, executedAt)) {
+                when (val result = tradingRepository.execute(side, snapshot.quantity, tick, executedAt)) {
                     is TradeResult.Filled -> _state.update {
                         it.copy(quantity = "", orderFeedback = OrderFeedback(
-                            "${if (side == TradeSide.BUY) "Buy" else "Sell"} order filled at ${result.trade.executionPrice.stripTrailingZeros().toPlainString()} USD/BTC.",
+                            "${if (side == TradeSide.BUY) "Bought" else "Sold"} ${btcText(result.trade.quantityBtc)} at ${executionPriceText(result.trade.executionPrice)}.",
                             isError = false
                         ))
                     }
@@ -152,7 +182,7 @@ internal class MarketViewModel(
         session = null
         _state.update { it.copy(
             connection = ConnectionState.PAUSED, chartConnection = ConnectionState.PAUSED,
-            loadingHistory = false, lastCandleReceivedAt = null
+            loadingHistory = false, lastTickReceivedAt = null, lastCandleReceivedAt = null
         ) }
     }
 
@@ -190,7 +220,7 @@ internal class MarketViewModel(
                 val stream = launch {
                     try {
                         repository.observeCandles().collect { update ->
-                            if (series.apply(update)) {
+                            if (MarketFreshness.eventAge(update.eventTimeMillis, System.currentTimeMillis()) != null && series.apply(update)) {
                                 retryDelay = 1_000L
                                 lastAcceptedAt = SystemClock.elapsedRealtime()
                                 _state.update { it.copy(
@@ -231,23 +261,44 @@ internal class MarketViewModel(
     private suspend fun streamPrices() {
         var retryDelay = 1_000L
         while (true) {
-            try {
-                repository.observeTrades().collect { tick ->
-                    retryDelay = 1_000L
-                    _state.update {
-                        it.copy(
-                            latestTick = tick,
-                            lastTickReceivedAt = SystemClock.elapsedRealtime(),
-                            connection = ConnectionState.LIVE
-                        )
+            coroutineScope {
+                var lastAcceptedAt = SystemClock.elapsedRealtime()
+                val stream = launch {
+                    try {
+                        repository.observeTrades().collect { tick ->
+                            val age = MarketFreshness.exchangeAge(tick, _state.value.latestTick, System.currentTimeMillis())
+                                ?: return@collect
+                            retryDelay = 1_000L
+                            lastAcceptedAt = SystemClock.elapsedRealtime()
+                            _state.update {
+                                it.copy(latestTick = tick, lastTickReceivedAt = lastAcceptedAt,
+                                    lastTickExchangeAgeMillis = age, connection = ConnectionState.LIVE)
+                            }
+                            cacheWrites.trySend(tick)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Market stream disconnected", e)
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Market stream disconnected", e)
+                val watchdog = launch {
+                    while (true) {
+                        delay(1_000L)
+                        if (SystemClock.elapsedRealtime() - lastAcceptedAt > TRADE_TIMEOUT_MILLIS) {
+                            // A connection can be open and answering pings but deliver no fresh quotes.
+                            stream.cancel()
+                            return@launch
+                        }
+                    }
+                }
+                try {
+                    stream.join()
+                } finally {
+                    watchdog.cancel()
+                }
+                _state.update { it.copy(connection = ConnectionState.RECONNECTING, lastTickReceivedAt = null) }
             }
-            _state.update { it.copy(connection = ConnectionState.RECONNECTING) }
             delay(retryDelay)
             retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
         }
@@ -258,10 +309,8 @@ internal class MarketViewModel(
             delay(1_000)
             val now = SystemClock.elapsedRealtime()
             _state.update { current ->
-                val receivedAt = current.lastTickReceivedAt
                 val candleReceivedAt = current.lastCandleReceivedAt
-                val priceStale = current.connection == ConnectionState.LIVE && receivedAt != null &&
-                    now - receivedAt > MAX_TICK_AGE_MILLIS
+                val priceStale = current.connection == ConnectionState.LIVE && current.liveTickAt(now) == null
                 val chartStale = current.chartConnection == ConnectionState.LIVE && candleReceivedAt != null &&
                     now - candleReceivedAt > MAX_TICK_AGE_MILLIS
                 if (priceStale || chartStale) current.copy(
@@ -275,5 +324,7 @@ internal class MarketViewModel(
     private companion object {
         const val TAG = "PaperTradeMarket"
         const val CHART_TIMEOUT_MILLIS = 15_000L
+        const val TRADE_TIMEOUT_MILLIS = 15_000L
+        const val CACHE_WRITE_INTERVAL_MILLIS = 2_000L
     }
 }

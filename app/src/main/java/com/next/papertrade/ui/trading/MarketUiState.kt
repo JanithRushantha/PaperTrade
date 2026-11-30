@@ -1,12 +1,13 @@
 package com.next.papertrade.ui.trading
 
+import com.next.papertrade.domain.MarketFreshness
 import com.next.papertrade.domain.model.Candle
 import com.next.papertrade.domain.model.MarketTick
 import com.next.papertrade.domain.model.Trade
 import com.next.papertrade.domain.model.Wallet
 import java.math.BigDecimal
 
-internal const val MAX_TICK_AGE_MILLIS = 10_000L
+internal const val MAX_TICK_AGE_MILLIS = MarketFreshness.MAX_AGE_MILLIS
 
 internal enum class ConnectionState { CONNECTING, LIVE, STALE, RECONNECTING, PAUSED }
 
@@ -31,6 +32,8 @@ internal data class MarketUiState(
     val chartConnection: ConnectionState = ConnectionState.PAUSED,
     val lastCandleReceivedAt: Long? = null,
     val latestTick: MarketTick? = null,
+    val cachedTick: MarketTick? = null,
+    val lastTickExchangeAgeMillis: Long = 0L,
     val lastTickReceivedAt: Long? = null,
     val connection: ConnectionState = ConnectionState.PAUSED,
     val wallet: WalletUiState = WalletUiState.Loading,
@@ -39,11 +42,16 @@ internal data class MarketUiState(
     val submittingOrder: Boolean = false,
     val orderFeedback: OrderFeedback? = null
 ) {
+    /** One quote snapshot for all valuation UI. Cached data is display-only. */
+    val valuationTick: MarketTick? get() = latestTick ?: cachedTick
+
     /** Never fall back to a REST candle or a disconnected/stale tick for execution. */
-    fun livePriceAt(nowElapsedMillis: Long): BigDecimal? {
+    fun liveTickAt(nowElapsedMillis: Long): MarketTick? {
         if (connection != ConnectionState.LIVE) return null
         val receivedAt = lastTickReceivedAt ?: return null
-        if (nowElapsedMillis - receivedAt !in 0L..MAX_TICK_AGE_MILLIS) return null
-        return latestTick?.price
+        if (!MarketFreshness.isFresh(receivedAt, nowElapsedMillis, lastTickExchangeAgeMillis)) return null
+        return latestTick
     }
+
+    fun livePriceAt(nowElapsedMillis: Long): BigDecimal? = liveTickAt(nowElapsedMillis)?.price
 }

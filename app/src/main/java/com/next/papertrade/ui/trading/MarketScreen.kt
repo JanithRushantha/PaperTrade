@@ -33,14 +33,15 @@ internal fun MarketScreen(
     var tabName by rememberSaveable { mutableStateOf(TradingTab.TRADE.name) }
     val tab = TradingTab.valueOf(tabName)
     val savedTabs = rememberSaveableStateHolder()
-    val price = state.latestTick?.price ?: state.candles.lastOrNull()?.close
+    val quote = state.valuationTick
+    val price = quote?.price
     val live = state.connection == ConnectionState.LIVE && state.latestTick != null
     val priceSource = when {
         live -> "Live trade price"
-        state.latestTick != null -> "Last received trade price · not live"
-        price != null -> "Historical candle close · not live"
-        else -> "Waiting for market data"
+        quote != null -> "Last known trade price · not live"
+        else -> "Waiting for live trade price"
     }
+    val valuationNote = if (!live && quote != null) "As of ${tradeDate(quote.tradeTimeMillis)} (local time)" else null
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     BackHandler(enabled = tab != TradingTab.TRADE) { tabName = TradingTab.TRADE.name }
@@ -99,9 +100,9 @@ internal fun MarketScreen(
         Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding(), contentAlignment = Alignment.TopCenter) {
             savedTabs.SaveableStateProvider(tab.name) {
                 when (tab) {
-                    TradingTab.TRADE -> TradingPage(state, price, live, priceSource, onRetry, onWalletRetry,
+                    TradingTab.TRADE -> TradingPage(state, price, live, priceSource, valuationNote, onRetry, onWalletRetry,
                         onQuantityChange, onOrder)
-                    TradingTab.PORTFOLIO -> PortfolioPage(state, price, live, onWalletRetry, onRetry,
+                    TradingTab.PORTFOLIO -> PortfolioPage(state, price, live, valuationNote, onWalletRetry, onRetry,
                         onTrade = { tabName = TradingTab.TRADE.name })
                     TradingTab.ACTIVITY -> ActivityPage(state.ledger, onLedgerRetry,
                         onTrade = { tabName = TradingTab.TRADE.name })
@@ -117,6 +118,7 @@ private fun TradingPage(
     price: BigDecimal?,
     live: Boolean,
     priceSource: String,
+    valuationNote: String?,
     onRetry: () -> Unit,
     onWalletRetry: () -> Unit,
     onQuantityChange: (String) -> Unit,
@@ -131,7 +133,7 @@ private fun TradingPage(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item("summary") {
-            WalletSummary(state.wallet, price, live, onWalletRetry) {
+            WalletSummary(state.wallet, price, live, valuationNote, onWalletRetry) {
                 scope.launch { listState.animateScrollToItem(2) }
             }
         }
@@ -142,7 +144,7 @@ private fun TradingPage(
                 loadingHistory = state.loadingHistory,
                 historyError = state.historyError,
                 price = price,
-                priceSource = priceSource,
+                priceSource = if (valuationNote != null) "$priceSource\n$valuationNote" else priceSource,
                 priceLive = live
             )
         }
@@ -166,6 +168,7 @@ private fun WalletSummary(
     state: WalletUiState,
     price: BigDecimal?,
     live: Boolean,
+    valuationNote: String?,
     onRetry: () -> Unit,
     onPlaceOrder: () -> Unit
 ) {
@@ -177,7 +180,7 @@ private fun WalletSummary(
             }
             WalletUiState.Error -> InlineNotice("Couldn't load your local wallet.", true, "Retry wallet", onRetry)
             is WalletUiState.Ready -> {
-                val metrics = PortfolioMetrics.from(state.wallet, price)
+                val metrics = remember(state.wallet, price) { PortfolioMetrics.from(state.wallet, price) }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Portfolio value", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -186,8 +189,8 @@ private fun WalletSummary(
                     Text(metrics.total?.let(::usd) ?: "—", style = MaterialTheme.typography.headlineMedium)
                     ChangeLabel(metrics)
                     if (state.wallet.btcBalance.signum() > 0 && !live) {
-                        Text(if (metrics.total != null) "Estimated · not live" else "Waiting for BTC price", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (metrics.total != null) "Estimated · not live${valuationNote?.let { "\n$it" }.orEmpty()}" else "Waiting for BTC price",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -211,10 +214,13 @@ private fun PortfolioPage(
     state: MarketUiState,
     price: BigDecimal?,
     live: Boolean,
+    valuationNote: String?,
     onWalletRetry: () -> Unit,
     onRetry: () -> Unit,
     onTrade: () -> Unit
 ) {
+    val readyWallet = (state.wallet as? WalletUiState.Ready)?.wallet
+    val portfolio = remember(readyWallet, price) { readyWallet?.let { PortfolioMetrics.from(it, price) } }
     LazyColumn(
         state = rememberLazyListState(),
         modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag("portfolio-content"),
@@ -226,8 +232,8 @@ private fun PortfolioPage(
             WalletUiState.Loading -> item("loading") { TradingPanel { Text("Loading wallet…"); LinearProgressIndicator(Modifier.fillMaxWidth()) } }
             WalletUiState.Error -> item("error") { InlineNotice("Couldn't load your local wallet.", true, "Retry wallet", onWalletRetry) }
             is WalletUiState.Ready -> {
-                val metrics = PortfolioMetrics.from(wallet.wallet, price)
-                item("valuation") { PortfolioValuation(wallet.wallet, metrics, live, onRetry) }
+                val metrics = checkNotNull(portfolio)
+                item("valuation") { PortfolioValuation(wallet.wallet, metrics, live, valuationNote, onRetry) }
                 item("allocation") { AssetAllocation(wallet.wallet, metrics) }
                 item("holdings") { HoldingsPanel(wallet.wallet, metrics) }
                 item("trade-action") { Button(onClick = onTrade, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Trade Bitcoin") } }

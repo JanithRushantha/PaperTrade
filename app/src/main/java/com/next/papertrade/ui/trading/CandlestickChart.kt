@@ -142,7 +142,7 @@ internal fun MarketChartCard(
                     selectedTime = visible.getOrNull(detailIndex - 1)?.openTimeMillis
                 }) { Text("Previous") }
                 TextButton(enabled = detailIndex < visible.lastIndex, onClick = {
-                    selectedTime = visible.getOrNull(detailIndex + 1)?.openTimeMillis
+                    selectedTime = visible.getOrNull(detailIndex + 1)?.takeUnless { it == latest }?.openTimeMillis
                 }) { Text("Next") }
             }
         }
@@ -178,7 +178,7 @@ private fun ChartPlot(
     } }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     Canvas(
-        Modifier.fillMaxWidth().height(220.dp)
+        Modifier.fillMaxWidth().height(200.dp)
             .semantics {
                 contentDescription = "One-minute Bitcoin candlestick chart. Tap or drag horizontally, or use Previous and Next to inspect candle prices."
             }

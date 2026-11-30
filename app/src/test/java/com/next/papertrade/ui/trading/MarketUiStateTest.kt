@@ -31,6 +31,25 @@ class MarketUiStateTest {
         }
     }
 
+    @Test fun cachedQuoteValuesWalletButNeverAllowsExecution() {
+        val cached = state.latestTick!!
+        val offline = MarketUiState(cachedTick = cached, connection = ConnectionState.RECONNECTING)
+        assertEquals(cached, offline.valuationTick)
+        assertNull(offline.liveTickAt(2500L))
+        assertNull(offline.copy(connection = ConnectionState.LIVE, lastTickReceivedAt = 2000L).livePriceAt(2500L))
+    }
+
+    @Test fun liveQuoteReplacesCachedValuation() {
+        val cached = MarketTick(BigDecimal("59900"), 500L, 0L)
+        assertEquals(state.latestTick, state.copy(cachedTick = cached).valuationTick)
+    }
+
+    @Test fun exchangeDelayCountsTowardExecutionFreshness() {
+        val delayed = state.copy(lastTickExchangeAgeMillis = 9000L)
+        assertEquals(price, delayed.livePriceAt(3000L))
+        assertNull(delayed.livePriceAt(3001L))
+    }
+
     @Test fun historicalPriceIsNeverAnExecutionPrice() {
         val historical = Candle(1, price, price, price, price, 2)
         assertNull(state.copy(latestTick = null, candles = listOf(historical)).livePriceAt(2500L))

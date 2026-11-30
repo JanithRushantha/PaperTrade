@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import com.next.papertrade.data.local.PaperTradeDatabase
 import com.next.papertrade.data.local.TradeEntity
 import com.next.papertrade.data.local.WalletEntity
+import com.next.papertrade.data.local.saveIfNewer
+import com.next.papertrade.domain.model.MarketTick
 import com.next.papertrade.domain.TradingEngine
 import com.next.papertrade.domain.model.Trade
 import com.next.papertrade.domain.model.TradeResult
@@ -24,13 +26,13 @@ class TradingRepository(private val database: PaperTradeDatabase) {
     suspend fun execute(
         side: TradeSide,
         quantityText: String,
-        price: BigDecimal,
+        tick: MarketTick,
         executedAtMillis: Long
     ): TradeResult = database.withTransaction {
         walletDao.insertIfMissing(WalletEntity())
         // Always read the latest committed wallet inside the transaction, never a UI snapshot.
         val current = checkNotNull(walletDao.getWallet()) { "Wallet row is missing" }
-        when (val result = TradingEngine.execute(current.toDomain(), side, quantityText, price, executedAtMillis)) {
+        when (val result = TradingEngine.execute(current.toDomain(), side, quantityText, tick.price, executedAtMillis)) {
             is TradeResult.Rejected -> result
             is TradeResult.Filled -> {
                 check(walletDao.updateWallet(current.copy(
@@ -46,6 +48,9 @@ class TradingRepository(private val database: PaperTradeDatabase) {
                     executedAtMillis = trade.executedAtMillis
                 ))
                 check(id > 0) { "Trade insert failed" }
+                // Persist the order's quote in the same commit, even if the process dies
+                // before the background quote-cache writer runs. A newer quote wins.
+                database.marketPriceDao().saveIfNewer(tick)
                 // Any thrown exception rolls back both the wallet update and the ledger insert.
                 result.copy(trade = trade.copy(id = id))
             }

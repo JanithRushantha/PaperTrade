@@ -67,6 +67,11 @@ class PortfolioMetricsTest {
         assertEquals("+2.00%", signedPercent(BigDecimal("2")))
     }
 
+    @Test fun executionPricesShowGroupingAndPreservePrecision() {
+        assertEquals("$58,895.30 / BTC", executionPriceText(BigDecimal("58895.3")))
+        assertEquals("$60,002.12345678 / BTC", executionPriceText(BigDecimal("60002.12345678")))
+    }
+
     private fun trade(id: Long, side: TradeSide) = Trade(id, side, BigDecimal("0.01"), BigDecimal("60000"), BigDecimal("600"), id)
 
     private fun assertDecimal(expected: String, actual: BigDecimal?) {

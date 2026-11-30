@@ -20,7 +20,8 @@ class MainActivity : ComponentActivity() {
         val container = (application as PaperTradeApplication).container
         val factory = viewModelFactory {
             initializer {
-                MarketViewModel(container.marketRepository, container.walletRepository, container.tradingRepository)
+                MarketViewModel(container.marketRepository, container.walletRepository, container.tradingRepository,
+                    container.marketPriceRepository)
             }
         }
         ViewModelProvider(this, factory)[MarketViewModel::class.java]
