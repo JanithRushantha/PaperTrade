@@ -1,0 +1,274 @@
+package com.next.papertrade.ui.trading
+
+import android.graphics.Paint
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.next.papertrade.domain.model.Candle
+import java.math.BigDecimal
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val Up = Color(0xFF55D6A5)
+private val Down = Color(0xFFFF8795)
+private val timeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val detailTimeFormat = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
+
+@Composable
+internal fun MarketChartCard(
+    candles: List<Candle>,
+    connection: ConnectionState,
+    loadingHistory: Boolean,
+    historyError: String?
+) {
+    var minutes by rememberSaveable { mutableStateOf(30) }
+    var selectedTime by rememberSaveable { mutableStateOf<Long?>(null) }
+    val geometry = remember(candles, minutes) { ChartGeometry.from(candles, minutes) }
+    val visible = geometry?.candles.orEmpty()
+    val selected = visible.firstOrNull { it.openTimeMillis == selectedTime }
+    val latest = visible.lastOrNull()
+    val detail = selected ?: latest
+    val zone = ZoneId.systemDefault()
+    val live = connection == ConnectionState.LIVE
+    val status = when (connection) {
+        ConnectionState.LIVE -> "Live candles"
+        ConnectionState.CONNECTING -> "Connecting chart"
+        ConnectionState.RECONNECTING -> "Chart reconnecting"
+        ConnectionState.STALE -> "Chart data stale"
+        ConnectionState.PAUSED -> "Chart paused"
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("BTC / USD · 1m", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Text(status, style = MaterialTheme.typography.labelSmall,
+                    color = if (live) Up else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(30, 60, 100).forEach { window ->
+                    FilterChip(selected = minutes == window, onClick = {
+                        minutes = window
+                        selectedTime = null
+                    }, label = { Text("${window}m") })
+                }
+            }
+            if (loadingHistory) LinearProgressIndicator(Modifier.fillMaxWidth())
+            historyError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (geometry == null || detail == null) {
+                Text(if (loadingHistory) "Loading market history…" else "Waiting for market candles.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                ChartPlot(geometry, selected?.openTimeMillis, live, zone) { selectedTime = it }
+                Text("${visible.size} candles · local time · dashed line: latest candle close",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val detailIndex = visible.indexOfFirst { it.openTimeMillis == detail.openTimeMillis }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (selected != null) "Selected candle" else "Latest candle",
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(detailTimeFormat.withZone(zone).format(Instant.ofEpochMilli(detail.openTimeMillis)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (selected != null) TextButton(onClick = { selectedTime = null }) { Text("Latest") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OhlcValue("Open", detail.open)
+                        OhlcValue("Low", detail.low)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OhlcValue("High", detail.high)
+                        OhlcValue("Close", detail.close)
+                    }
+                }
+                // Accessible alternative to the canvas gesture (also useful for precise selection).
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(enabled = detailIndex > 0, onClick = {
+                        selectedTime = visible.getOrNull(detailIndex - 1)?.openTimeMillis
+                    }) { Text("Previous") }
+                    TextButton(enabled = detailIndex < visible.lastIndex, onClick = {
+                        selectedTime = visible.getOrNull(detailIndex + 1)?.openTimeMillis
+                    }) { Text("Next") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OhlcValue(label: String, price: BigDecimal) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(NumberFormat.getCurrencyInstance(Locale.US).format(price),
+            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun ChartPlot(
+    geometry: ChartGeometry,
+    selectedTime: Long?,
+    live: Boolean,
+    zone: ZoneId,
+    onSelect: (Long?) -> Unit
+) {
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val markerColor = if (live) Up else axisColor
+    val currentGeometry by rememberUpdatedState(geometry)
+    val currentSelect by rememberUpdatedState(onSelect)
+    val formatter = remember { NumberFormat.getNumberInstance(Locale.US).apply {
+        minimumFractionDigits = 2
+        maximumFractionDigits = 2
+    } }
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    Canvas(
+        Modifier.fillMaxWidth().height(250.dp)
+            .semantics {
+                contentDescription = "One-minute Bitcoin candlestick chart. Tap or drag horizontally, or use Previous and Next to inspect candle prices."
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { position ->
+                    val left = 4.dp.toPx()
+                    val right = size.width - minOf(88.dp.toPx(), size.width * 0.35f)
+                    if (right > left && position.x in left..right && position.y < size.height - 26.dp.toPx()) {
+                        currentSelect(currentGeometry.candleAt((position.x - left) / (right - left))?.openTimeMillis)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                fun selectAt(x: Float) {
+                    val left = 4.dp.toPx()
+                    val right = size.width - minOf(88.dp.toPx(), size.width * 0.35f)
+                    if (right > left && x in left..right) {
+                        currentSelect(currentGeometry.candleAt((x - left) / (right - left))?.openTimeMillis)
+                    }
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = { selectAt(it.x) },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        selectAt(change.position.x)
+                    }
+                )
+            }
+    ) {
+        val left = 4.dp.toPx()
+        val right = size.width - minOf(88.dp.toPx(), size.width * 0.35f)
+        val top = 12.dp.toPx()
+        val bottom = size.height - 26.dp.toPx()
+        if (right <= left || bottom <= top) return@Canvas
+        val width = right - left
+        val height = bottom - top
+        fun x(time: Long) = left + geometry.xFraction(time) * width
+        fun y(price: Double) = top + geometry.yFraction(price) * height
+        val canvas = drawContext.canvas.nativeCanvas
+        paint.textSize = minOf(10.sp.toPx(), 13.dp.toPx())
+        paint.color = axisColor.toArgb()
+        paint.textAlign = Paint.Align.LEFT
+        val marker = geometry.candles.last().close.toDouble()
+        val markerY = y(marker)
+        for (i in 0..4) {
+            val fraction = i / 4.0
+            val gridY = top + fraction.toFloat() * height
+            drawLine(gridColor, Offset(left, gridY), Offset(right, gridY), strokeWidth = 1.dp.toPx())
+            if (kotlin.math.abs(gridY - markerY) > 15.dp.toPx()) {
+                canvas.drawText(formatter.format(geometry.priceAt(fraction)), right + 5.dp.toPx(),
+                    gridY - (paint.ascent() + paint.descent()) / 2f, paint)
+            }
+        }
+        val slotWidth = width / geometry.slotCount
+        val bodyWidth = (slotWidth * 0.62f).coerceAtLeast(1f).coerceAtMost(slotWidth)
+        for (candle in geometry.candles) {
+            val color = if (candle.close >= candle.open) Up else Down
+            val cx = x(candle.openTimeMillis)
+            drawLine(color, Offset(cx, y(candle.high.toDouble())), Offset(cx, y(candle.low.toDouble())),
+                strokeWidth = minOf(1.dp.toPx(), bodyWidth))
+            val openY = y(candle.open.toDouble())
+            val closeY = y(candle.close.toDouble())
+            drawRect(color, Offset(cx - bodyWidth / 2, minOf(openY, closeY)),
+                Size(bodyWidth, kotlin.math.abs(openY - closeY).coerceAtLeast(1.dp.toPx())))
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+        drawLine(markerColor, Offset(left, markerY), Offset(right, markerY),
+            strokeWidth = 1.dp.toPx(), pathEffect = dash)
+        // Current candle close label; the separate price card remains the exact trade feed.
+        val tagHeight = 19.dp.toPx()
+        val tagWidth = size.width - right - 2.dp.toPx()
+        if (tagWidth > 0f) {
+            drawRoundRect(markerColor, Offset(right + 2.dp.toPx(), markerY - tagHeight / 2),
+                Size(tagWidth, tagHeight), CornerRadius(4.dp.toPx()))
+            paint.color = Color(0xFF0C1119).toArgb()
+            paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(formatter.format(marker), right + 2.dp.toPx() + tagWidth / 2,
+                markerY - (paint.ascent() + paint.descent()) / 2f, paint)
+        }
+        selectedTime?.let { time ->
+            val candle = geometry.candles.firstOrNull { it.openTimeMillis == time }
+            if (candle != null) {
+                val cx = x(time)
+                val cy = y(candle.close.toDouble())
+                drawLine(axisColor, Offset(cx, top), Offset(cx, bottom),
+                    strokeWidth = 1.dp.toPx(), pathEffect = dash)
+                drawCircle(axisColor, 3.dp.toPx(), Offset(cx, cy))
+            }
+        }
+        paint.color = axisColor.toArgb()
+        paint.textAlign = Paint.Align.CENTER
+        val labelSlots = if (width > 180.dp.toPx()) listOf(0, geometry.slotCount / 2, geometry.slotCount - 1)
+            else listOf(0, geometry.slotCount - 1)
+        for (slot in labelSlots.distinct()) {
+            val time = geometry.timeAt(slot)
+            val label = timeFormat.withZone(zone).format(Instant.ofEpochMilli(time))
+            val half = paint.measureText(label) / 2
+            val labelX = if (width > 2 * half) x(time).coerceIn(left + half, right - half) else (left + right) / 2
+            canvas.drawText(label, labelX, bottom + 18.dp.toPx(), paint)
+        }
+    }
+}

@@ -28,6 +28,8 @@ internal data class MarketUiState(
     val candles: List<Candle> = emptyList(),
     val loadingHistory: Boolean = false,
     val historyError: String? = null,
+    val chartConnection: ConnectionState = ConnectionState.PAUSED,
+    val lastCandleReceivedAt: Long? = null,
     val latestTick: MarketTick? = null,
     val lastTickReceivedAt: Long? = null,
     val connection: ConnectionState = ConnectionState.PAUSED,

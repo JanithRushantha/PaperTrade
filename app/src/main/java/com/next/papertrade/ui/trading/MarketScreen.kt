@@ -91,24 +91,13 @@ internal fun MarketScreen(
                             )
                         }
                     }
+                    MarketChartCard(
+                        candles = state.candles,
+                        connection = state.chartConnection,
+                        loadingHistory = state.loadingHistory,
+                        historyError = state.historyError
+                    )
                     OrderCard(state, onQuantityChange, onOrder)
-                    Text("Market history", style = MaterialTheme.typography.titleMedium)
-                    if (state.loadingHistory) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    state.historyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    state.candles.lastOrNull()?.let { candle ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("${state.candles.size} one-minute candles loaded",
-                                    style = MaterialTheme.typography.bodyMedium)
-                                Text("Most recent REST candle", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelMedium)
-                                CandleValue("Open", candle.open)
-                                CandleValue("High", candle.high)
-                                CandleValue("Low", candle.low)
-                                CandleValue("Close", candle.close)
-                            }
-                        }
-                    }
                     OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
                         Text("Reconnect and refresh")
                     }

@@ -8,12 +8,14 @@ import androidx.lifecycle.viewModelScope
 import com.next.papertrade.data.repository.MarketRepository
 import com.next.papertrade.data.repository.WalletRepository
 import com.next.papertrade.data.repository.TradingRepository
+import com.next.papertrade.domain.CandleSeries
 import com.next.papertrade.domain.TradingEngine
 import com.next.papertrade.domain.model.TradeRejection
 import com.next.papertrade.domain.model.TradeResult
 import com.next.papertrade.domain.model.TradeSide
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,9 +136,12 @@ internal class MarketViewModel(
     /** Called when the Activity is visible. At most one session is active. */
     fun start() {
         if (session?.isActive == true) return
-        _state.update { it.copy(connection = ConnectionState.CONNECTING, lastTickReceivedAt = null) }
+        _state.update { it.copy(
+            connection = ConnectionState.CONNECTING, lastTickReceivedAt = null,
+            chartConnection = ConnectionState.CONNECTING, lastCandleReceivedAt = null
+        ) }
         session = viewModelScope.launch {
-            launch { loadHistory() }
+            launch { streamCandles() }
             launch { streamPrices() }
             launch { monitorFreshness() }
         }
@@ -145,7 +150,10 @@ internal class MarketViewModel(
     fun stop() {
         session?.cancel()
         session = null
-        _state.update { it.copy(connection = ConnectionState.PAUSED, loadingHistory = false) }
+        _state.update { it.copy(
+            connection = ConnectionState.PAUSED, chartConnection = ConnectionState.PAUSED,
+            loadingHistory = false, lastCandleReceivedAt = null
+        ) }
     }
 
     fun retry() {
@@ -153,16 +161,70 @@ internal class MarketViewModel(
         start()
     }
 
-    private suspend fun loadHistory() {
+    private suspend fun loadHistory(series: CandleSeries) {
         _state.update { it.copy(loadingHistory = true, historyError = null) }
         try {
             val candles = repository.loadCandles()
-            _state.update { it.copy(candles = candles, loadingHistory = false) }
+            series.replaceHistory(candles)
+            _state.update { it.copy(candles = series.candles, loadingHistory = false) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Unable to load market history", e)
             _state.update { it.copy(loadingHistory = false, historyError = "Couldn't load market history. Try again.") }
+        }
+    }
+
+    /** A separate chart stream cannot interrupt the trade-price stream or order execution. */
+    private suspend fun streamCandles() {
+        val series = CandleSeries(_state.value.candles)
+        var retryDelay = 1_000L
+        while (true) {
+            series.beginAttempt()
+            _state.update { it.copy(lastCandleReceivedAt = null) }
+            coroutineScope {
+                // Keep REST independent: even if the socket fails immediately,
+                // allow the historical request to finish and display its data.
+                launch { loadHistory(series) }
+                var lastAcceptedAt = SystemClock.elapsedRealtime()
+                val stream = launch {
+                    try {
+                        repository.observeCandles().collect { update ->
+                            if (series.apply(update)) {
+                                retryDelay = 1_000L
+                                lastAcceptedAt = SystemClock.elapsedRealtime()
+                                _state.update { it.copy(
+                                    candles = series.candles,
+                                    lastCandleReceivedAt = lastAcceptedAt,
+                                    chartConnection = ConnectionState.LIVE
+                                ) }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Candle stream disconnected", e)
+                    }
+                }
+                val watchdog = launch {
+                    while (true) {
+                        delay(1_000L)
+                        if (SystemClock.elapsedRealtime() - lastAcceptedAt > CHART_TIMEOUT_MILLIS) {
+                            // A socket can still respond to pings while delivering no data.
+                            stream.cancel()
+                            return@launch
+                        }
+                    }
+                }
+                try {
+                    stream.join()
+                } finally {
+                    watchdog.cancel()
+                }
+                _state.update { it.copy(chartConnection = ConnectionState.RECONNECTING) }
+            }
+            delay(retryDelay)
+            retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
         }
     }
 
@@ -197,14 +259,21 @@ internal class MarketViewModel(
             val now = SystemClock.elapsedRealtime()
             _state.update { current ->
                 val receivedAt = current.lastTickReceivedAt
-                if (current.connection == ConnectionState.LIVE && receivedAt != null && now - receivedAt > MAX_TICK_AGE_MILLIS) {
-                    current.copy(connection = ConnectionState.STALE)
-                } else current
+                val candleReceivedAt = current.lastCandleReceivedAt
+                val priceStale = current.connection == ConnectionState.LIVE && receivedAt != null &&
+                    now - receivedAt > MAX_TICK_AGE_MILLIS
+                val chartStale = current.chartConnection == ConnectionState.LIVE && candleReceivedAt != null &&
+                    now - candleReceivedAt > MAX_TICK_AGE_MILLIS
+                if (priceStale || chartStale) current.copy(
+                    connection = if (priceStale) ConnectionState.STALE else current.connection,
+                    chartConnection = if (chartStale) ConnectionState.STALE else current.chartConnection
+                ) else current
             }
         }
     }
 
     private companion object {
         const val TAG = "PaperTradeMarket"
+        const val CHART_TIMEOUT_MILLIS = 15_000L
     }
 }

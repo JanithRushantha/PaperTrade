@@ -29,3 +29,12 @@ data class MarketTick(
         require(tradeTimeMillis >= 0 && tradeId >= 0)
     }
 }
+
+/** A full exchange-provided kline snapshot, not a synthetic trade aggregation. */
+internal data class CandleUpdate(
+    val candle: Candle,
+    val eventTimeMillis: Long,
+    val isClosed: Boolean
+) {
+    init { require(eventTimeMillis >= 0) }
+}

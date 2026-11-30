@@ -48,4 +48,38 @@ class BinanceMarketParserTest {
             BinanceMarketParser.candles("""[[1795971540000,"20","10","5","8","1",1795971599999]]""")
         }
     }
+    @Test
+    fun `live kline maps exact OHLC and interval boundaries`() {
+        val update = BinanceMarketParser.candleUpdate(KLINE)
+        assertEquals(1795971660000L, update.candle.openTimeMillis)
+        assertEquals(1795971719999L, update.candle.closeTimeMillis)
+        assertEquals(BigDecimal("60146.01000000"), update.candle.open)
+        assertEquals(BigDecimal("60155.61000000"), update.candle.high)
+        assertEquals(BigDecimal("60125.44000000"), update.candle.low)
+        assertEquals(BigDecimal("60139.96000000"), update.candle.close)
+        assertEquals(1795971662123L, update.eventTimeMillis)
+        assertEquals(false, update.isClosed)
+        assertEquals(true, BinanceMarketParser.candleUpdate(KLINE.replace("false", "true")).isClosed)
+    }
+
+    @Test
+    fun `kline with wrong interval or symbol is rejected`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.candleUpdate(KLINE.replace("1m", "5m"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.candleUpdate(KLINE.replace("BTCUSDT", "ETHUSDT"))
+        }
+    }
+
+    @Test
+    fun `kline with invalid boundary is rejected`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.candleUpdate(KLINE.replace("1795971719999", "1795971720000"))
+        }
+    }
+
+    private companion object {
+        val KLINE = """{"e":"kline","E":1795971662123,"s":"BTCUSDT","k":{"t":1795971660000,"T":1795971719999,"s":"BTCUSDT","i":"1m","o":"60146.01000000","h":"60155.61000000","l":"60125.44000000","c":"60139.96000000","x":false}}"""
+    }
 }

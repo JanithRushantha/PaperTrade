@@ -2,6 +2,7 @@ package com.next.papertrade.data.repository
 
 import com.next.papertrade.data.remote.BinanceMarketParser
 import com.next.papertrade.domain.model.Candle
+import com.next.papertrade.domain.model.CandleUpdate
 import com.next.papertrade.domain.model.MarketTick
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -51,15 +52,26 @@ class MarketRepository(
         })
     }
 
+    /** Trade ticks may be conflated: only the latest price is needed for the UI/order. */
+    fun observeTrades(): Flow<MarketTick> =
+        observeSocket(TRADES_URL, BinanceMarketParser::trade).buffer(Channel.CONFLATED)
+
+    /** Keep kline events in order, including the final update at a minute boundary. */
+    internal fun observeCandles(): Flow<CandleUpdate> =
+        observeSocket(KLINES_URL, BinanceMarketParser::candleUpdate).buffer(Channel.BUFFERED)
+
     /** Cold flow: collecting opens a socket; cancellation closes it. */
-    fun observeTrades(): Flow<MarketTick> = callbackFlow {
+    private fun <T> observeSocket(url: String, parse: (String) -> T): Flow<T> = callbackFlow {
         val socket = client.newWebSocket(
-            Request.Builder().url(TRADES_URL).build(),
+            Request.Builder().url(url).build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    // A malformed individual event must not crash the whole feed.
-                    val tick = runCatching { BinanceMarketParser.trade(text) }.getOrNull()
-                    if (tick != null) trySend(tick)
+                    val event = runCatching { parse(text) }.getOrNull() ?: return
+                    // Recover rather than silently losing a kline if the channel is full.
+                    val sent = trySend(event)
+                    if (sent.isFailure && !sent.isClosed) {
+                        close(IOException("Market stream buffer full"))
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -77,10 +89,11 @@ class MarketRepository(
             }
         )
         awaitClose { socket.cancel() }
-    }.buffer(Channel.CONFLATED)
+    }
 
     private companion object {
         const val CANDLES_URL = "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=100"
         const val TRADES_URL = "wss://data-stream.binance.vision:443/ws/btcusdt@trade"
+        const val KLINES_URL = "wss://data-stream.binance.vision:443/ws/btcusdt@kline_1m"
     }
 }
