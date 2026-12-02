@@ -6,6 +6,16 @@ An Android app for practising Bitcoin trading with simulated money. Built in Kot
 
 Download [PaperTrade.apk](dist/PaperTrade.apk) and install it on a device running Android 8.0 or later. Internet access is needed for live market prices. No account or API key is required.
 
+## Screenshots
+
+<p>
+  <img src="docs/screenshots/trade.jpg" width="220" alt="Trade dashboard" />
+  <img src="docs/screenshots/buy_sell_sheet.jpg" width="220" alt="Order sheet" />
+  <img src="docs/screenshots/portfolio.jpg" width="220" alt="Portfolio" />
+  <img src="docs/screenshots/transaction_history.jpg" width="220" alt="Trade history" />
+</p>
+
+
 ## Build from source
 
 1. Clone this repository and open it in Android Studio.
