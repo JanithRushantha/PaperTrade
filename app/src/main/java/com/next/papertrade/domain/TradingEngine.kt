@@ -6,6 +6,7 @@ import com.next.papertrade.domain.model.TradeResult
 import com.next.papertrade.domain.model.TradeSide
 import com.next.papertrade.domain.model.Wallet
 import java.math.BigDecimal
+import java.math.RoundingMode
 
 /** Pure, deterministic market-order calculation: no network, database or Android dependencies. */
 object TradingEngine {
@@ -17,6 +18,24 @@ object TradingEngine {
         if (value.length > 21 || !quantityPattern.matches(value)) return null
         return value.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }?.setScale(8)
     }
+
+    /** Accept the locale's decimal key, never group separators or mixed formats. */
+    fun normalizeQuantityInput(text: String, decimalSeparator: Char): String =
+        if (decimalSeparator != '.' && '.' !in text && text.count { it == decimalSeparator } == 1) {
+            text.replace(decimalSeparator, '.')
+        } else text
+
+    private val maxInputQuantity = BigDecimal("999999999999.99999999")
+
+    /** Round down to whole satoshis so a max-buy suggestion never overspends at this quote. */
+    fun maxBuyQuantity(wallet: Wallet, price: BigDecimal): BigDecimal? {
+        if (price.signum() <= 0) return null
+        return wallet.usdBalance.divide(price, 8, RoundingMode.DOWN).min(maxInputQuantity)
+            .takeIf { it.signum() > 0 }
+    }
+
+    fun maxSellQuantity(wallet: Wallet): BigDecimal? =
+        wallet.btcBalance.setScale(8, RoundingMode.DOWN).min(maxInputQuantity).takeIf { it.signum() > 0 }
 
     fun execute(
         wallet: Wallet,

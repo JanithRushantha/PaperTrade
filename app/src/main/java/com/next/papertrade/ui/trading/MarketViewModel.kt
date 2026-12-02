@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.annotation.MainThread
 import androidx.lifecycle.viewModelScope
 import com.next.papertrade.data.repository.MarketRepository
+import com.next.papertrade.data.remote.MarketRetryPolicy
+import com.next.papertrade.data.remote.MarketHttpException
 import com.next.papertrade.data.repository.MarketPriceRepository
 import com.next.papertrade.domain.MarketFreshness
 import com.next.papertrade.domain.model.MarketTick
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.DecimalFormatSymbols
 
 internal class MarketViewModel(
     private val repository: MarketRepository,
@@ -39,6 +42,7 @@ internal class MarketViewModel(
     private var session: Job? = null
     private var walletJob: Job? = null
     private var ledgerJob: Job? = null
+    private var lastManualRefreshAt: Long? = null
     private val cacheWrites = Channel<MarketTick>(Channel.CONFLATED)
 
     init {
@@ -108,7 +112,8 @@ internal class MarketViewModel(
     @MainThread
     fun changeQuantity(value: String) {
         if (_state.value.submittingOrder || value.length > 32) return
-        _state.update { it.copy(quantity = value, orderFeedback = null) }
+        val normalized = TradingEngine.normalizeQuantityInput(value, DecimalFormatSymbols.getInstance().decimalSeparator)
+        _state.update { it.copy(quantity = normalized, orderFeedback = null) }
     }
 
     @MainThread
@@ -137,7 +142,7 @@ internal class MarketViewModel(
                 when (val result = tradingRepository.execute(side, snapshot.quantity, tick, executedAt)) {
                     is TradeResult.Filled -> _state.update {
                         it.copy(quantity = "", orderFeedback = OrderFeedback(
-                            "${if (side == TradeSide.BUY) "Bought" else "Sold"} ${btcText(result.trade.quantityBtc)} at ${executionPriceText(result.trade.executionPrice)}.",
+                            "Order #${result.trade.id} filled: ${if (side == TradeSide.BUY) "bought" else "sold"} ${btcText(result.trade.quantityBtc)} at ${executionPriceText(result.trade.executionPrice)}.",
                             isError = false
                         ))
                     }
@@ -186,43 +191,69 @@ internal class MarketViewModel(
         ) }
     }
 
+    @MainThread
     fun retry() {
+        val now = SystemClock.elapsedRealtime()
+        // A UI refresh must not cancel/restart sockets repeatedly or bypass server backoff.
+        if (repository.rateLimitRemainingMillis() > 0 || manualRefreshRemaining(now) > 0) return
+        lastManualRefreshAt = now
+        _state.update { it.copy(refreshCoolingDown = true) }
         stop()
         start()
     }
 
-    private suspend fun loadHistory(series: CandleSeries) {
-        _state.update { it.copy(loadingHistory = true, historyError = null) }
+    private fun manualRefreshRemaining(now: Long): Long = lastManualRefreshAt?.let {
+        (MarketRetryPolicy.MANUAL_COOLDOWN - (now - it)).coerceAtLeast(0L)
+    } ?: 0L
+
+    private suspend fun loadHistory(series: CandleSeries): Boolean {
+        _state.update { it.copy(loadingHistory = true) }
         try {
             val candles = repository.loadCandles()
             series.replaceHistory(candles)
-            _state.update { it.copy(candles = series.candles, loadingHistory = false) }
+            _state.update { it.copy(candles = series.candles, loadingHistory = false, historyError = null) }
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Unable to load market history", e)
-            _state.update { it.copy(loadingHistory = false, historyError = "Couldn't load market history. Try again.") }
+            val message = if (e is MarketHttpException && e.limited) {
+                "Exchange rate limit. History will retry after the required wait."
+            } else "Couldn't load market history. Retrying automatically."
+            _state.update { it.copy(loadingHistory = false, historyError = message) }
+            return false
         }
     }
 
     /** A separate chart stream cannot interrupt the trade-price stream or order execution. */
-    private suspend fun streamCandles() {
+    private suspend fun streamCandles(): Unit = coroutineScope {
         val series = CandleSeries(_state.value.candles)
-        var retryDelay = 1_000L
+        // A single REST worker survives individual kline reconnects. Conflated requests
+        // avoid parallel backfills; failed history can recover with a healthy socket.
+        val historyRequests = Channel<Unit>(Channel.CONFLATED)
+        launch {
+            for (request in historyRequests) {
+                MarketRetryPolicy.retryHistory(load = { loadHistory(series) })
+            }
+        }
+        var retryDelay = MarketRetryPolicy.INITIAL_DELAY
         while (true) {
-            series.beginAttempt()
+            historyRequests.trySend(Unit)
+            // Preserve accepted live candle metadata while a delayed REST response is pending.
+            // The entire series is recreated when the visible Activity session restarts.
             _state.update { it.copy(lastCandleReceivedAt = null) }
+            repository.awaitMarketAccess()
             coroutineScope {
-                // Keep REST independent: even if the socket fails immediately,
-                // allow the historical request to finish and display its data.
-                launch { loadHistory(series) }
-                var lastAcceptedAt = SystemClock.elapsedRealtime()
+                val attemptStartedAt = SystemClock.elapsedRealtime()
+                var lastAcceptedAt = attemptStartedAt
                 val stream = launch {
                     try {
                         repository.observeCandles().collect { update ->
                             if (MarketFreshness.eventAge(update.eventTimeMillis, System.currentTimeMillis()) != null && series.apply(update)) {
-                                retryDelay = 1_000L
                                 lastAcceptedAt = SystemClock.elapsedRealtime()
+                                if (lastAcceptedAt - attemptStartedAt >= STABLE_CONNECTION_MILLIS) {
+                                    retryDelay = MarketRetryPolicy.INITIAL_DELAY
+                                }
                                 _state.update { it.copy(
                                     candles = series.candles,
                                     lastCandleReceivedAt = lastAcceptedAt,
@@ -253,26 +284,35 @@ internal class MarketViewModel(
                 }
                 _state.update { it.copy(chartConnection = ConnectionState.RECONNECTING) }
             }
-            delay(retryDelay)
-            retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
+            delay(MarketRetryPolicy.jitteredDelay(retryDelay))
+            retryDelay = MarketRetryPolicy.nextDelay(retryDelay)
         }
     }
 
     private suspend fun streamPrices() {
-        var retryDelay = 1_000L
+        var retryDelay = MarketRetryPolicy.INITIAL_DELAY
         while (true) {
+            repository.awaitMarketAccess()
             coroutineScope {
-                var lastAcceptedAt = SystemClock.elapsedRealtime()
+                val attemptStartedAt = SystemClock.elapsedRealtime()
+                var lastAcceptedAt = attemptStartedAt
                 val stream = launch {
                     try {
                         repository.observeTrades().collect { tick ->
-                            val age = MarketFreshness.exchangeAge(tick, _state.value.latestTick, System.currentTimeMillis())
+                            val wallNow = System.currentTimeMillis()
+                            if (MarketFreshness.eventAge(tick.tradeTimeMillis, wallNow) == null) {
+                                _state.update { it.copy(timestampIssue = true) }
+                                return@collect
+                            }
+                            val age = MarketFreshness.exchangeAge(tick, _state.value.latestTick, wallNow)
                                 ?: return@collect
-                            retryDelay = 1_000L
                             lastAcceptedAt = SystemClock.elapsedRealtime()
+                            if (lastAcceptedAt - attemptStartedAt >= STABLE_CONNECTION_MILLIS) {
+                                retryDelay = MarketRetryPolicy.INITIAL_DELAY
+                            }
                             _state.update {
                                 it.copy(latestTick = tick, lastTickReceivedAt = lastAcceptedAt,
-                                    lastTickExchangeAgeMillis = age, connection = ConnectionState.LIVE)
+                                    lastTickExchangeAgeMillis = age, connection = ConnectionState.LIVE, timestampIssue = false)
                             }
                             cacheWrites.trySend(tick)
                         }
@@ -299,8 +339,8 @@ internal class MarketViewModel(
                 }
                 _state.update { it.copy(connection = ConnectionState.RECONNECTING, lastTickReceivedAt = null) }
             }
-            delay(retryDelay)
-            retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
+            delay(MarketRetryPolicy.jitteredDelay(retryDelay))
+            retryDelay = MarketRetryPolicy.nextDelay(retryDelay)
         }
     }
 
@@ -308,15 +348,20 @@ internal class MarketViewModel(
         while (true) {
             delay(1_000)
             val now = SystemClock.elapsedRealtime()
+            val wait = repository.rateLimitRemainingMillis()
+            val waitSeconds = wait / 1000L + if (wait % 1000L > 0L) 1L else 0L
+            val coolingDown = manualRefreshRemaining(now) > 0
             _state.update { current ->
                 val candleReceivedAt = current.lastCandleReceivedAt
                 val priceStale = current.connection == ConnectionState.LIVE && current.liveTickAt(now) == null
                 val chartStale = current.chartConnection == ConnectionState.LIVE && candleReceivedAt != null &&
                     now - candleReceivedAt > MAX_TICK_AGE_MILLIS
-                if (priceStale || chartStale) current.copy(
+                current.copy(
                     connection = if (priceStale) ConnectionState.STALE else current.connection,
-                    chartConnection = if (chartStale) ConnectionState.STALE else current.chartConnection
-                ) else current
+                    chartConnection = if (chartStale) ConnectionState.STALE else current.chartConnection,
+                    rateLimitSeconds = waitSeconds,
+                    refreshCoolingDown = coolingDown
+                )
             }
         }
     }
@@ -326,5 +371,7 @@ internal class MarketViewModel(
         const val CHART_TIMEOUT_MILLIS = 15_000L
         const val TRADE_TIMEOUT_MILLIS = 15_000L
         const val CACHE_WRITE_INTERVAL_MILLIS = 2_000L
+        // Avoid resetting backoff on a flapping socket that emits one tick and dies.
+        const val STABLE_CONNECTION_MILLIS = 30_000L
     }
 }

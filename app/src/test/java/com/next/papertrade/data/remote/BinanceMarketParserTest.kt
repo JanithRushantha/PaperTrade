@@ -79,6 +79,39 @@ class BinanceMarketParserTest {
         }
     }
 
+    @Test fun `oversized and scientific notation trade prices are rejected`() {
+        for (invalid in listOf("1e1000000", "1e-1000000", "1234567890123", "0.000000001", "NaN", "+1")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                BinanceMarketParser.trade("""{"e":"trade","s":"BTCUSDT","p":"$invalid","T":1795971660123,"t":12345}""")
+            }
+        }
+    }
+
+    @Test fun `invalid REST minute timestamps are rejected`() {
+        for ((start, end) in listOf(1795971540001L to 1795971600000L,
+            1795971540000L to 1795971600000L, 4_102_444_860_000L to 4_102_444_919_999L)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                BinanceMarketParser.candles("""[[$start,"20","21","19","20","1",$end]]""")
+            }
+        }
+    }
+
+    @Test fun `live kline event must correspond to its candle minute`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.candleUpdate(KLINE.replace("1795971662123", "1795971962123"))
+        }
+    }
+
+    @Test fun `history row count and socket payload sizes are bounded`() {
+        val row = """[1795971540000,"20","21","19","20","1",1795971599999]"""
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.candles(List(101) { row }.joinToString(",", "[", "]"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BinanceMarketParser.trade(" ".repeat(8193))
+        }
+    }
+
     private companion object {
         val KLINE = """{"e":"kline","E":1795971662123,"s":"BTCUSDT","k":{"t":1795971660000,"T":1795971719999,"s":"BTCUSDT","i":"1m","o":"60146.01000000","h":"60155.61000000","l":"60125.44000000","c":"60139.96000000","x":false}}"""
     }

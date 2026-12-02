@@ -1,6 +1,7 @@
 package com.next.papertrade.data.repository
 
 import com.next.papertrade.data.remote.BinanceMarketParser
+import com.next.papertrade.data.remote.MarketRequestGate
 import com.next.papertrade.domain.model.Candle
 import com.next.papertrade.domain.model.CandleUpdate
 import com.next.papertrade.domain.model.MarketTick
@@ -18,19 +19,36 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
 /** Read-only public market data. No authenticated or order endpoints. */
-class MarketRepository(
+internal class MarketRepository(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val candlesUrl: String = CANDLES_URL,
+    private val tradesUrl: String = TRADES_URL,
+    private val klinesUrl: String = KLINES_URL,
+    private val requestGate: MarketRequestGate = MarketRequestGate(),
+    private val wallNowMillis: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun loadCandles(): List<Candle> = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(Request.Builder().url(CANDLES_URL).build())
+    fun rateLimitRemainingMillis(): Long = requestGate.remainingMillis()
+    suspend fun awaitMarketAccess() = requestGate.awaitReady()
+
+    suspend fun loadCandles(): List<Candle> {
+        awaitMarketAccess()
+        return requestCandles()
+    }
+
+    private suspend fun requestCandles(): List<Candle> = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(Request.Builder().url(candlesUrl).build())
+        // Bound the whole REST call, even when a server slowly drips bytes.
+        call.timeout().timeout(20, TimeUnit.SECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -40,10 +58,24 @@ class MarketRepository(
             override fun onResponse(call: Call, response: Response) {
                 val result = runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw IOException("Market HTTP ${it.code}")
-                        val body = it.body?.string() ?: throw IOException("Empty market response")
+                        if (!it.isSuccessful) throw requestGate.recordResponse(it.code, it.header("Retry-After"))
+                        val source = it.body?.source() ?: throw IOException("Empty market response")
+                        // Bound the decompressed response before allocating a String.
+                        if (source.request(BinanceMarketParser.MAX_REST_BYTES + 1L)) {
+                            throw IOException("Market history response too large")
+                        }
+                        val body = source.readUtf8()
                         BinanceMarketParser.candles(body).also { candles ->
                             if (candles.isEmpty()) throw IOException("No market candles")
+                            // Prefer the HTTP server's time when supplied, so a bad local clock
+                            // does not create a far-future chart. Never require a network time API.
+                            val responseTime = it.header("Date")?.let { header ->
+                                runCatching { ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }.getOrNull()
+                            } ?: wallNowMillis()
+                            val newest = candles.last().openTimeMillis
+                            if (newest > responseTime && newest - responseTime > 120_000L) {
+                                throw IOException("Market history contains future candles")
+                            }
                         }
                     }
                 }
@@ -54,14 +86,15 @@ class MarketRepository(
 
     /** Trade ticks may be conflated: only the latest price is needed for the UI/order. */
     fun observeTrades(): Flow<MarketTick> =
-        observeSocket(TRADES_URL, BinanceMarketParser::trade).buffer(Channel.CONFLATED)
+        observeSocket(tradesUrl, BinanceMarketParser::trade).buffer(Channel.CONFLATED)
 
     /** Keep kline events in order, including the final update at a minute boundary. */
     internal fun observeCandles(): Flow<CandleUpdate> =
-        observeSocket(KLINES_URL, BinanceMarketParser::candleUpdate).buffer(Channel.BUFFERED)
+        observeSocket(klinesUrl, BinanceMarketParser::candleUpdate).buffer(Channel.BUFFERED)
 
     /** Cold flow: collecting opens a socket; cancellation closes it. */
     private fun <T> observeSocket(url: String, parse: (String) -> T): Flow<T> = callbackFlow {
+        awaitMarketAccess()
         val socket = client.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
@@ -83,8 +116,11 @@ class MarketRepository(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    response?.close()
-                    close(t)
+                    val failure = if (response != null && !response.isSuccessful) {
+                        requestGate.recordResponse(response.code, response.header("Retry-After"))
+                    } else t
+                    response?.body?.close()
+                    close(failure)
                 }
             }
         )

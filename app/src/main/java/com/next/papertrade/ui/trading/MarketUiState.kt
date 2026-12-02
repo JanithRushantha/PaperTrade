@@ -40,7 +40,10 @@ internal data class MarketUiState(
     val ledger: LedgerUiState = LedgerUiState.Loading,
     val quantity: String = "",
     val submittingOrder: Boolean = false,
-    val orderFeedback: OrderFeedback? = null
+    val orderFeedback: OrderFeedback? = null,
+    val rateLimitSeconds: Long = 0L,
+    val refreshCoolingDown: Boolean = false,
+    val timestampIssue: Boolean = false
 ) {
     /** One quote snapshot for all valuation UI. Cached data is display-only. */
     val valuationTick: MarketTick? get() = latestTick ?: cachedTick

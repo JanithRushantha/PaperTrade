@@ -8,8 +8,8 @@ internal const val MAX_CANDLES = 100
 
 /**
  * A bounded one-minute series. Owned by the chart coroutine on the main dispatcher.
- * Live metadata belongs to a socket attempt; old cached candles are only a fallback
- * until REST backfills history again. No synthetic candles are created for gaps.
+ * Live metadata survives socket reconnects within a visible session so an in-flight
+ * REST response cannot overwrite accepted live updates. No synthetic candles are created for gaps.
  */
 internal class CandleSeries(initial: List<Candle> = emptyList()) {
     private var current = bounded(initial)
