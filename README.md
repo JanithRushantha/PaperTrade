@@ -57,6 +57,22 @@ The wallet update and trade record are saved in a single database transaction. T
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and [Edge cases](docs/EDGE_CASES.md) for connection recovery and order handling.
 
+## Dependencies
+
+| Library | Version | Usage |
+|---|---|---|
+| Kotlin | 2.2.10 | Application development |
+| Compose BOM | 2026.02.01 | UI and Material 3 |
+| OkHttp | 4.12.0 | REST and WebSocket connections |
+| Room | 2.8.5 | Local database |
+| Coroutines | 1.10.2 | Asynchronous operations |
+| Kotlinx Serialization | 1.9.0 | JSON parsing |
+| KSP | 2.3.6 | Room code generation |
+| JUnit | 4.13.2 | Unit testing |
+| MockWebServer | 4.12.0 | Network testing |
+
+Dependency versions are managed in `gradle/libs.versions.toml`.
+
 ## Testing
 
 ```bash
